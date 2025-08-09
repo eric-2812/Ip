@@ -1,0 +1,209 @@
+
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Localizador de IP (cliente)</title>
+
+<!-- Leaflet CSS -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+
+<style>
+  :root{ --bg:#f3f7fb; --card:#ffffff; --muted:#556b78; }
+  body{ margin:0; font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial; background:var(--bg); color:#0b2b3a; display:flex; align-items:flex-start; justify-content:center; min-height:100vh; padding:24px; box-sizing:border-box;}
+  .wrap{ width:100%; max-width:980px; display:grid; grid-template-columns:1fr 420px; gap:18px; align-items:start; }
+  .card{ background:var(--card); border-radius:12px; padding:14px; box-shadow:0 8px 30px rgba(10,30,50,.06); }
+  h1{ margin:0 0 10px 0; font-size:20px; }
+  #map{ height:520px; border-radius:8px; overflow:hidden; }
+  label{ display:block; font-size:13px; color:var(--muted); margin-bottom:6px; }
+  .row{ margin-bottom:10px; }
+  input[type="text"]{ width:100%; padding:10px 12px; border-radius:8px; border:1px solid #e6eef6; box-sizing:border-box; font-size:14px; }
+  button{ padding:10px 12px; border-radius:8px; border:0; background:#0b66ff; color:#fff; cursor:pointer; font-weight:600; }
+  .info { font-size:14px; color:#083047; margin-top:6px; line-height:1.4; }
+  .small{ font-size:13px; color:var(--muted); }
+  pre{ background:#071022; color:#bfe7ff; padding:8px; border-radius:8px; overflow:auto; font-size:13px; }
+  @media (max-width:940px){ .wrap{ grid-template-columns:1fr; } .card{ padding:12px;} #map{ height:360px; } }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>🌍 Localizador de IP — 100% en HTML/JS</h1>
+
+      <div class="row">
+        <label>Tu IP pública detectada</label>
+        <div class="small">IP: <strong id="myIp">Cargando...</strong></div>
+        <div class="small">País / Ciudad: <span id="myLocale">—</span></div>
+      </div>
+
+      <div class="row">
+        <label for="ipInput">Buscar otra IP (IPv4/IPv6)</label>
+        <input id="ipInput" type="text" placeholder="Ej: 8.8.8.8 o 2001:4860:4860::8888" />
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          <button id="btnLookup">Buscar IP</button>
+          <button id="btnCenterMyIp" title="Centrar mapa en mi IP">Centrar mi IP</button>
+        </div>
+        <div class="small" style="margin-top:8px">Valida y geolocaliza la IP introducida. API usada: <code>ipwho.is</code>.</div>
+      </div>
+
+      <div class="row">
+        <div class="small">Respuesta completa (consulta más reciente):</div>
+        <pre id="raw" style="height:140px">—</pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <div id="map"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;align-items:center;justify-content:space-between;">
+        <div class="small">Zoom y pan con el ratón/táctil. Haz click en el marcador para ver detalles.</div>
+        <div class="small">Map tiles: OpenStreetMap</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script>
+/* ---------- Utilidades ---------- */
+const elMyIp = document.getElementById('myIp');
+const elMyLocale = document.getElementById('myLocale');
+const elRaw = document.getElementById('raw');
+const ipInput = document.getElementById('ipInput');
+const btnLookup = document.getElementById('btnLookup');
+const btnCenterMyIp = document.getElementById('btnCenterMyIp');
+
+/* Validador simple IP (IPv4 o IPv6) */
+function isValidIP(ip){
+  if(!ip) return false;
+  ip = ip.trim();
+  // IPv4
+  const v4 = /^(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)){3}$/;
+  // IPv6 (simplified)
+  const v6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|::1)$/;
+  return v4.test(ip) || v6.test(ip);
+}
+
+/* ---------- Mapa (Leaflet) ---------- */
+const map = L.map('map', { center: [20,0], zoom: 2 });
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '© OpenStreetMap'
+}).addTo(map);
+
+let marker = null;
+function setMarker(lat, lon, html){
+  if(marker) map.removeLayer(marker);
+  marker = L.marker([lat, lon]).addTo(map);
+  if(html) marker.bindPopup(html).openPopup();
+  map.setView([lat, lon], 5);
+}
+
+/* ---------- Funciones de geolocalización de IP ---------- */
+/* Usamos ipify para obtener la IP pública del visitante y ipwho.is para la geolocalización */
+async function fetchPublicIP(){
+  try{
+    const r = await fetch('https://api.ipify.org?format=json');
+    if(!r.ok) throw new Error('ipify error ' + r.status);
+    const j = await r.json();
+    return j.ip;
+  } catch(e){
+    // Fallback: ipwho.is sin IP devuelve info sobre el cliente, pero por fetch desde file:// puede fallar
+    console.warn('No se pudo obtener IP pública con ipify:', e);
+    return null;
+  }
+}
+
+/* Consulta ipwho.is; si ip === 'me' o null usa la IP remota detectada por ipwho.is */
+async function geoFromIP(ip){
+  try{
+    const url = ip ? `https://ipwho.is/${encodeURIComponent(ip)}` : 'https://ipwho.is/';
+    const res = await fetch(url);
+    if(!res.ok) throw new Error('API responde con ' + res.status);
+    const data = await res.json();
+    return data;
+  } catch(err){
+    return { success:false, message: String(err) };
+  }
+}
+
+/* ---------- Flujo inicial: detectar y centrar en tu IP ---------- */
+let lastMyGeo = null;
+async function initMyIP(){
+  elMyIp.textContent = 'Cargando...';
+  elMyLocale.textContent = 'Cargando...';
+  elRaw.textContent = '—';
+
+  // 1) intenta ipify para obtener IP pública
+  const ip = await fetchPublicIP();
+
+  // 2) si ip se obtuvo, pedir geo; si no, pedir geo sin IP (ipwho.is intentará detectar)
+  const data = await geoFromIP(ip);
+  if(!data || data.success === false){
+    elMyIp.textContent = ip || 'Desconocida';
+    elMyLocale.textContent = data && data.message ? ('Error: ' + data.message) : 'No disponible';
+    elRaw.textContent = JSON.stringify(data, null, 2);
+    console.warn('geoFromIP fallo', data);
+    return;
+  }
+
+  lastMyGeo = data;
+  elMyIp.textContent = data.ip || (ip || 'Desconocida');
+  elMyLocale.textContent = `${data.country || '—'}${data.city ? ' — ' + data.city : ''}`;
+  elRaw.textContent = JSON.stringify(data, null, 2);
+
+  if(data.latitude && data.longitude){
+    setMarker(data.latitude, data.longitude, `<strong>${data.ip}</strong><br>${data.country}${data.city ? ' — ' + data.city : ''}`);
+  }
+}
+
+/* ---------- Buscar IP introducida por el usuario ---------- */
+async function buscarIPManual(){
+  const ip = ipInput.value.trim();
+  if(!ip){
+    alert('Introduce una IP (IPv4 o IPv6).');
+    return;
+  }
+  if(!isValidIP(ip)){
+    // Permitimos pasar nombres o IPs pero avisamos si no tienen formato IP
+    if(!confirm('La cadena introducida no tiene formato IP estándar. ¿Deseas continuar de todos modos?')) return;
+  }
+
+  // Indicadores UI
+  elRaw.textContent = 'Consultando...';
+
+  const result = await geoFromIP(ip);
+  if(!result || result.success === false){
+    alert('No se pudo geolocalizar la IP: ' + (result && result.message ? result.message : 'Error'));
+    elRaw.textContent = JSON.stringify(result, null, 2);
+    return;
+  }
+
+  elRaw.textContent = JSON.stringify(result, null, 2);
+
+  const lat = result.latitude, lon = result.longitude;
+  const popup = `<strong>${result.ip}</strong><br>${result.country || ''}${result.city ? ' — ' + result.city : ''}<br>ISP: ${result.org || result.connection?.isp || '—'}`;
+  if(lat && lon){
+    setMarker(lat, lon, popup);
+  } else {
+    alert('La API no devolvió coordenadas para esa IP.');
+  }
+}
+
+/* ---------- Eventos UI ---------- */
+btnLookup.addEventListener('click', buscarIPManual);
+btnCenterMyIp.addEventListener('click', ()=> {
+  if(lastMyGeo && lastMyGeo.latitude && lastMyGeo.longitude){
+    map.setView([lastMyGeo.latitude, lastMyGeo.longitude], 6);
+    if(marker) marker.openPopup();
+  } else {
+    alert('No hay ubicación detectada aún para tu IP.');
+  }
+});
+
+/* ---------- Inicio ---------- */
+initMyIP();
+</script>
+</body>
+</html>
